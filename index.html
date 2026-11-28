@@ -47,6 +47,21 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:"Microsoft YaHe
 .theme-seg:hover{color:#475569}
 .theme-seg[aria-checked="true"]{background:#fff;color:var(--primary);box-shadow:0 1px 3px rgba(15,23,42,.14)}
 .theme-seg:focus-visible{outline:2px solid rgba(37,99,235,.45);outline-offset:1px}
+/* 主题切换：单圈液态遮罩，边缘为小幅正弦波（SVG 置换滤镜） */
+::view-transition-group(root),
+::view-transition-image-pair(root),
+::view-transition-old(root),
+::view-transition-new(root){animation:none;mix-blend-mode:normal}
+::view-transition-old(root){z-index:1;pointer-events:none}
+::view-transition-new(root){
+  z-index:2;pointer-events:none;
+  -webkit-mask-image:var(--theme-wave-mask,none);
+  mask-image:var(--theme-wave-mask,none);
+  -webkit-mask-size:100% 100%;mask-size:100% 100%;
+  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+  -webkit-mask-position:0 0;mask-position:0 0;
+  -webkit-mask-mode:alpha;mask-mode:alpha;
+}
 body{padding-bottom:112px;padding-bottom:calc(112px + env(safe-area-inset-bottom))}
 main{padding:18px 28px 40px;max-width:1500px;margin:0 auto}
 
@@ -294,6 +309,24 @@ main{padding:18px 28px 40px;max-width:1500px;margin:0 auto}
   .biz-path{max-width:62px;overflow:hidden;text-overflow:ellipsis}
   .biz-bar{width:44px}
   .biz-pct{display:none}
+  /* 自测结果：小屏改为「一条结果一张卡」，彻底避免横向溢出 */
+  #testTable .test-table{border:0;border-radius:0;background:transparent;font-size:12.5px}
+  #testTable .test-row.head{display:none}
+  #testTable .test-row{
+    display:block;margin-bottom:8px;padding:9px 12px 10px;
+    border:1px solid var(--line);border-left:3px solid var(--line);border-radius:14px;
+    background:rgba(148,163,184,.09);
+  }
+  #testTable .test-row:last-child{margin-bottom:0}
+  #testTable .test-row.is-pass{border-left-color:var(--green)}
+  #testTable .test-row.is-fail{border-left-color:var(--red)}
+  #testTable .test-cell{
+    display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;align-items:start;
+    padding:2px 0;line-height:1.55;
+  }
+  #testTable .test-cell::before{content:attr(data-label);color:var(--muted);font-size:11px;font-weight:600;padding-top:1px}
+  #testTable .tc-name{font-weight:700;line-height:1.5}
+  #testTable .tc-val{font-size:12px}
   .card h2{flex-wrap:wrap;gap:6px}
   .card h2 .hint{flex:1 1 100%;font-size:11px;line-height:1.45}
   .tree-wrap{min-height:clamp(200px,28vh,280px);border-radius:16px}
@@ -533,6 +566,19 @@ th,td{border:1px solid var(--line);padding:7px 10px;text-align:left}
 th{background:#f8fafc;font-weight:600;color:#374151}
 #aggView{border-radius:16px;overflow:auto hidden}
 #aggView table{border-radius:16px;overflow:hidden}
+/* 自测结果表：用 grid 而非 <table>，小屏可整块降级成卡片，且绝不会把整页视口撑宽 */
+.test-table{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--card);font-size:13px}
+.test-row{display:grid;grid-template-columns:46px minmax(150px,1fr) minmax(0,1.5fr) minmax(0,1.5fr) 62px;border-top:1px solid var(--line)}
+.test-row:first-child{border-top:0}
+.test-row.head{background:rgba(148,163,184,.14);font-weight:600;color:var(--text)}
+.test-row:not(.head):nth-child(even){background:rgba(148,163,184,.055)}
+.test-cell{padding:8px 10px;min-width:0;overflow-wrap:anywhere;word-break:normal;line-height:1.5}
+.tc-idx{color:var(--muted);font-variant-numeric:tabular-nums}
+.tc-name{font-weight:600}
+.tc-val{font-family:Consolas,"Courier New",monospace;font-size:12px;color:var(--muted)}
+.tc-res b{font-weight:700}
+.t-pass{color:var(--green)}
+.t-fail{color:var(--red)}
 /* 业务清单 */
 #bizTable{border-radius:16px;overflow:auto hidden}
 #bizTable table{border-radius:16px;overflow:hidden}
@@ -1151,9 +1197,12 @@ function readThemeMode(){
   try{ var v=localStorage.getItem(THEME_KEY); if(v==='light'||v==='dark'||v==='auto') return v; }catch(e){}
   return 'light';
 }
+function themeIsDark(mode){
+  return mode==='dark'||(mode==='auto'&&!!darkMq&&darkMq.matches);
+}
 function paintTheme(mode){
   themeMode=mode;
-  var dark=mode==='dark'||(mode==='auto'&&!!darkMq&&darkMq.matches);
+  var dark=themeIsDark(mode);
   var el=document.documentElement;
   el.setAttribute('data-theme',dark?'dark':'light');
   el.style.colorScheme=dark?'dark':'light';
@@ -1164,20 +1213,96 @@ function paintTheme(mode){
     segs[i].tabIndex=on?0:-1;
   }
 }
-function setThemeMode(mode){
+function applyThemeMode(mode){
   paintTheme(mode);
   try{ localStorage.setItem(THEME_KEY,mode); }catch(e){}
+}
+/* 单圈液态遮罩：正弦波路径 + SVG 置换滤镜，只作用于快照边缘 */
+var THEME_WAVE_MS=900, themeVt=null, themeVtSeq=0;
+function themeWaveMask(cx,cy,r,W,H,phase){
+  var amp=r>2?Math.min(3.2,r*0.02):0;
+  var N=180, pts=[];
+  for(var i=0;i<N;i++){
+    var a=i/N*Math.PI*2;
+    var rr=r+Math.sin(a*8+phase)*amp+Math.sin(a*3-phase*0.72)*amp*0.42;
+    pts.push((cx+Math.cos(a)*rr).toFixed(2)+' '+(cy+Math.sin(a)*rr).toFixed(2));
+  }
+  var svg="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 "+W+" "+H+"' preserveAspectRatio='none'>"+
+    "<defs><filter id='w' x='-8%' y='-8%' width='116%' height='116%' color-interpolation-filters='sRGB'>"+
+    "<feTurbulence type='fractalNoise' baseFrequency='0.012 0.02' numOctaves='1' seed='7' result='n'/>"+
+    "<feDisplacementMap in='SourceGraphic' in2='n' scale='3.6' xChannelSelector='R' yChannelSelector='G'/>"+
+    "<feGaussianBlur stdDeviation='1'/>"+
+    "</filter></defs>"+
+    "<path d='M"+pts.join('L')+"Z' fill='#fff' filter='url(#w)'/>"+
+    "</svg>";
+  return 'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")';
+}
+function setThemeMode(mode,seg){
+  if(mode!=='light'&&mode!=='dark'&&mode!=='auto') return;
+  var rootEl=document.documentElement;
+  var wasDark=rootEl.getAttribute('data-theme')==='dark';
+  var willDark=themeIsDark(mode);
+  var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(wasDark===willDark||!seg||reduce||!document.startViewTransition||!rootEl.animate){
+    applyThemeMode(mode); return;
+  }
+  var seq=++themeVtSeq;
+  try{ if(themeVt) themeVt.skipTransition(); }catch(e){}
+  var rect=seg.getBoundingClientRect();
+  var cx=rect.left+rect.width/2, cy=rect.top+rect.height/2;
+  var W=Math.max(1,Math.round(window.innerWidth)), H=Math.max(1,Math.round(window.innerHeight));
+  var maxR=Math.hypot(Math.max(cx,W-cx),Math.max(cy,H-cy))+20;
+  rootEl.style.setProperty('--theme-wave-mask',themeWaveMask(cx,cy,0.01,W,H,0));
+  var vt;
+  try{
+    vt=document.startViewTransition(function(){ applyThemeMode(mode); });
+  }catch(err){
+    themeVt=null;
+    applyThemeMode(mode);
+    rootEl.style.removeProperty('--theme-wave-mask');
+    return;
+  }
+  themeVt=vt;
+  var hold=null, raf=0;
+  vt.ready.then(function(){
+    if(seq!==themeVtSeq) return;
+    try{
+      hold=rootEl.animate({opacity:[1,1]},{duration:THEME_WAVE_MS,easing:'linear',fill:'both',pseudoElement:'::view-transition-new(root)'});
+    }catch(e){}
+    var t0=performance.now();
+    function frame(now){
+      if(seq!==themeVtSeq) return;
+      var p=Math.min(1,(now-t0)/THEME_WAVE_MS);
+      var e=1-Math.pow(1-p,2.4);
+      rootEl.style.setProperty('--theme-wave-mask',themeWaveMask(cx,cy,Math.max(0.01,maxR*e),W,H,p*Math.PI*1.15));
+      if(p<1) raf=requestAnimationFrame(frame);
+    }
+    raf=requestAnimationFrame(frame);
+  }).catch(function(){});
+  function cleanup(){
+    if(seq!==themeVtSeq) return;
+    if(raf) cancelAnimationFrame(raf);
+    if(hold){ try{hold.cancel();}catch(e){} }
+    themeVt=null;
+    rootEl.style.removeProperty('--theme-wave-mask');
+  }
+  vt.finished.then(cleanup,cleanup);
 }
 $('themeSwitch').addEventListener('click',function(e){
   var b=e.target.closest?e.target.closest('.theme-seg'):null;
   if(!b) return;
-  setThemeMode(b.getAttribute('data-theme-opt'));
+  setThemeMode(b.getAttribute('data-theme-opt'),b);
 });
 $('themeSwitch').addEventListener('keydown',function(e){
   var opts=['light','dark','auto'];
   var i=opts.indexOf(themeMode);
-  if(e.key==='ArrowRight'||e.key==='ArrowDown'){ e.preventDefault(); setThemeMode(opts[(i+1)%3]); focusSeg(); }
-  else if(e.key==='ArrowLeft'||e.key==='ArrowUp'){ e.preventDefault(); setThemeMode(opts[(i+2)%3]); focusSeg(); }
+  var next=null;
+  if(e.key==='ArrowRight'||e.key==='ArrowDown'){ e.preventDefault(); next=opts[(i+1)%3]; }
+  else if(e.key==='ArrowLeft'||e.key==='ArrowUp'){ e.preventDefault(); next=opts[(i+2)%3]; }
+  if(next){
+    setThemeMode(next,document.querySelector('.theme-seg[data-theme-opt="'+next+'"]'));
+    focusSeg();
+  }
 });
 function focusSeg(){
   var b=document.querySelector('.theme-seg[aria-checked="true"]');
@@ -1864,10 +1989,26 @@ function runTests(){
   var pass=cases.filter(function(c){ return c.got===c.want; }).length;
   $('testSummary').className='msg '+(pass===cases.length?'ok':'err');
   $('testSummary').textContent='运行结果：'+pass+' / '+cases.length+' 项通过'+(pass===cases.length?'，全部通过。':'，存在失败项。');
-  $('testTable').innerHTML='<table><tr><th>#</th><th>测试项</th><th>预期</th><th>实际</th><th>结论</th></tr>'+cases.map(function(c,i){
-    var ok=c.got===c.want;
-    return '<tr><td>'+(i+1)+'</td><td>'+esc(c.name)+'</td><td class="mono">'+esc(String(c.want))+'</td><td class="mono">'+esc(String(c.got))+'</td><td style="color:'+(ok?'#16a34a':'#dc2626')+';font-weight:700">'+(ok?'PASS':'FAIL')+'</td></tr>';
-  }).join('')+'</table>';
+  /* 数值序列很长，只在逗号后给换行机会，避免小屏断行后行首孤零零一个逗号 */
+  var val=function(v){ return esc(String(v)).replace(/,/g,',<wbr>'); };
+  $('testTable').innerHTML='<div class="test-table" role="table" aria-label="内置算法自测结果">'+
+    '<div class="test-row head" role="row">'+
+      '<span class="test-cell" role="columnheader">#</span>'+
+      '<span class="test-cell" role="columnheader">测试项</span>'+
+      '<span class="test-cell" role="columnheader">预期</span>'+
+      '<span class="test-cell" role="columnheader">实际</span>'+
+      '<span class="test-cell" role="columnheader">结论</span>'+
+    '</div>'+
+    cases.map(function(c,i){
+      var ok=c.got===c.want;
+      return '<div class="test-row '+(ok?'is-pass':'is-fail')+'" role="row">'+
+        '<span class="test-cell tc-idx" role="cell" data-label="序号">'+(i+1)+'</span>'+
+        '<span class="test-cell tc-name" role="cell" data-label="测试项">'+esc(c.name)+'</span>'+
+        '<span class="test-cell tc-val" role="cell" data-label="预期">'+val(c.want)+'</span>'+
+        '<span class="test-cell tc-val" role="cell" data-label="实际">'+val(c.got)+'</span>'+
+        '<span class="test-cell tc-res" role="cell" data-label="结论"><b class="'+(ok?'t-pass':'t-fail')+'">'+(ok?'PASS':'FAIL')+'</b></span>'+
+      '</div>';
+    }).join('')+'</div>';
 }
 
 /* ---------- 事件绑定 ---------- */
